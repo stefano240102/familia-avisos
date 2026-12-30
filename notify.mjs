@@ -3,7 +3,7 @@ import admin from 'firebase-admin';
 
 const DB_URL = 'https://familia-20841-default-rtdb.firebaseio.com';
 const TZ = 'America/Lima';          // zona horaria de la familia
-const DAILY_HOUR = 7;               // hora (0-23) a la que se avisan las actividades diarias
+const DAILY_HOURS = [6, 12, 18];    // horas (0-23) del aviso diario: cada 6 horas, sin molestar de madrugada
 const APP_URL = 'https://familia-20841.web.app';
 
 const NAMES = ['Jorge', 'Liliana', 'Dilan', 'Stefano', 'Adriano'];
@@ -40,17 +40,32 @@ if (!daily) {
   await db.ref('daily/' + today).transaction((c) => (c === null ? obj : undefined));
   daily = (await val('daily/' + today)) || obj;
 }
+// Cada persona recibe solo la suya, cada 6 horas, hasta que la cumpla
 let dailySent = meta.dailySent || '';
-if (hour >= DAILY_HOUR && dailySent !== today) {
-  if (!first) msgs.push({ title: 'Actividades diarias de hoy', body: NAMES.filter((n) => daily[n]).map((n) => `${n}: ${ACTS[daily[n].a][0]}`).join('\n') });
-  dailySent = today;
+const slot = DAILY_HOURS.filter((h) => hour >= h).pop();
+const slotKey = `${today}-${slot}`;
+const done = (n) => {
+  const x = daily[n];
+  const is = (e, u) => e.u === u || e.s === u; // cuenta también si se dividió con la persona
+  return entries.some((e) => e.d === today && e.a === x.a && (is(e, n) || (x.w && is(e, x.w))));
+};
+if (slot !== undefined && dailySent !== slotKey) {
+  for (const n of NAMES) {
+    if (!first && daily[n] && !done(n)) msgs.push({ title: 'Tu actividad diaria', body: ACTS[daily[n].a][0], only: n });
+  }
+  dailySent = slotKey;
 }
 
 // 2) Alguien eligió una actividad
 const newSent = {};
 for (const e of entries) {
-  newSent[e.k] = true;
+  newSent[e.k] = { u: e.u, a: e.a }; // se guarda quién y qué, para avisar si luego la quita
   if (!sent[e.k] && !first && ACTS[e.a]) msgs.push({ title: 'Calendario Familiar', body: `${e.u} eligió ${ACTS[e.a][0]}`, except: e.u });
+}
+
+// 2b) Alguien quitó una actividad (estaba antes y ya no está)
+for (const [k, old] of Object.entries(sent)) {
+  if (!newSent[k] && ACTS[old.a]) msgs.push({ title: 'Calendario Familiar', body: `${old.u} quitó ${ACTS[old.a][0]}`, except: old.u });
 }
 
 // 3) Una actividad terminó su recarga
@@ -66,7 +81,7 @@ ACTS.forEach((a, i) => {
 async function send(m) {
   const list = [];
   for (const [u, ids] of Object.entries(tokens)) {
-    if (m.except === u) continue;
+    if (m.except === u || (m.only && m.only !== u)) continue;
     for (const [id, v] of Object.entries(ids || {})) if (v && v.token) list.push({ u, id, token: v.token });
   }
   if (!list.length) return;
